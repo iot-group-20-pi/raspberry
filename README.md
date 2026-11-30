@@ -53,6 +53,13 @@ git clone https://github.com/LazyVim/starter ~/.config/nvim
 rm -rf ~/.config/nvim/.git
 ```
 
+```sh
+sudo apt install python3-picamera2 --no-install-recommends
+sudo apt install python3-pip
+sudo apt install python3-rpi-lgpio
+sudo apt install i2c-tools
+```
+
 ## MQTT Setup
 
 See [MQTT seup](https://github.com/iot-group-20-pi/docs/tree/main/mqtt)

@@ -8,5 +8,7 @@ dependencies = [
     "paho-mqtt>=2.2.0",
     "picamera2>=0.3.39",
     "python-dotenv>=1.2.4",
+    "rpi-gpio>=0.7.1",
+    "smbus2>=0.6.1",
     "ultralytics>=8.4.218",
 ]

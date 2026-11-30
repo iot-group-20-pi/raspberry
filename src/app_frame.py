@@ -7,12 +7,12 @@ from ultralytics import YOLO
 from ultralytics.engine.results import Results
 
 from file import FILE_DATA
-from mqtt_publish import MQTT_DATA
+from mqtt_publish import MQTT_PUB_DATA
 from pipeline import result_pipeline
 
 
 def generate_frame_from_camera(
-    model: YOLO, mqtt_q: Queue[MQTT_DATA] | None, file_q: Queue[FILE_DATA] | None
+    model: YOLO, mqtt_q: Queue[MQTT_PUB_DATA] | None, file_q: Queue[FILE_DATA] | None
 ):
     cap = cv2.VideoCapture(0)
 
@@ -43,7 +43,7 @@ def generate_frame_from_camera(
 def generate_frame_from_pi_camera(
     model: YOLO,
     picam2,
-    mqtt_q: Queue[MQTT_DATA] | None,
+    mqtt_q: Queue[MQTT_PUB_DATA] | None,
     file_q: Queue[FILE_DATA] | None,
 ):
     # TODO: i do this to avoid libcamera module not found on laptop testing
@@ -75,7 +75,7 @@ def generate_frame_from_pi_camera(
 
 
 def generate_frame_from_video(
-    model: YOLO, mqtt_q: Queue[MQTT_DATA] | None, file_q: Queue[FILE_DATA] | None
+    model: YOLO, mqtt_q: Queue[MQTT_PUB_DATA] | None, file_q: Queue[FILE_DATA] | None
 ):
     for result in model.predict("video.mp4", vid_stride=30, stream=True, verbose=False):
         if not isinstance(result, Results):

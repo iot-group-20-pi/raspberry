@@ -9,8 +9,8 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from mqtt_client import MQTTClient
 
-MQTT_TOPIC = Literal["detection"]
-MQTT_DATA = tuple[MQTT_TOPIC, PayloadType]
+MQTT_TOPIC = Literal["detection", "sensors"]
+MQTT_PUB_DATA = tuple[MQTT_TOPIC, PayloadType]
 
 
 def on_publish(
@@ -23,7 +23,7 @@ def on_publish(
     print("on_publish", reason_code)
 
 
-def publisher_thread(in_q: Queue[MQTT_DATA]):
+def publisher_thread(in_q: Queue[MQTT_PUB_DATA]):
     mqttc = MQTTClient()
     mqttc.connect()
 

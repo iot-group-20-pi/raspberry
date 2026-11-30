@@ -4,13 +4,15 @@ from multiprocessing import Process, Queue
 from ultralytics.engine.results import Results
 
 from file import FILE_DATA, file_thread
-from mqtt_publish import MQTT_DATA, publisher_thread
+from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from pipeline import result_pipeline
 from utils.camera import start_pi_camera
 from utils.model import get_model
 
 
-def main_thread(model_path, out_mqtt_q: Queue[MQTT_DATA], out_file_q: Queue[FILE_DATA]):
+def main_thread(
+    model_path, out_mqtt_q: Queue[MQTT_PUB_DATA], out_file_q: Queue[FILE_DATA]
+):
     picam2 = start_pi_camera()
     model = get_model(model_path)
 
@@ -40,7 +42,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     model_path = str(args.model_path)
 
-    mqtt_q: Queue[MQTT_DATA] = Queue()
+    mqtt_q: Queue[MQTT_PUB_DATA] = Queue()
     file_q: Queue[FILE_DATA] = Queue()
 
     publisher_process = Process(target=publisher_thread, args=(mqtt_q,))

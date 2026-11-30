@@ -8,12 +8,12 @@ import torch
 from ultralytics.engine.results import Results
 
 from file import FILE_DATA
-from mqtt_publish import MQTT_DATA
+from mqtt_publish import MQTT_PUB_DATA
 
 
 def result_pipeline(
     result: Results,
-    mqtt_q: Queue[MQTT_DATA] | None = None,
+    mqtt_q: Queue[MQTT_PUB_DATA] | None = None,
     file_q: Queue[FILE_DATA] | None = None,
     current_time: datetime | None = None,
 ) -> None:
