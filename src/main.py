@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
-from multiprocessing import Process, Queue
+from multiprocessing import Process, Queue, Value
+from multiprocessing.sharedctypes import Synchronized
 
 from ultralytics.engine.results import Results
 
@@ -16,6 +17,7 @@ def main_thread(
     model_path,
     out_mqtt_q: Queue[MQTT_PUB_DATA] | None,
     out_file_q: Queue[FILE_DATA] | None,
+    object_detected: Synchronized[int],
 ):
     picam2 = start_pi_camera()
     model = get_model(model_path)
@@ -36,6 +38,7 @@ def main_thread(
                 result,
                 mqtt_q=out_mqtt_q,
                 file_q=out_file_q,
+                object_detected=object_detected,
                 current_time=current_time,
             )
 
@@ -65,6 +68,7 @@ if __name__ == "__main__":
     mqtt_pub_q: Queue[MQTT_PUB_DATA] | None = None
     mqtt_sub_q: Queue[MQTT_SUB_DATA] | None = None
     file_q: Queue[FILE_DATA] | None = None
+    object_detected: Synchronized[int] = Value("d", 0)
 
     if mqtt:
         mqtt_pub_q = Queue()
@@ -76,7 +80,9 @@ if __name__ == "__main__":
             mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
             mqtt_sub_process.start()
 
-            command_p = Process(target=command_process, args=(mqtt_sub_q,))
+            command_p = Process(
+                target=command_process, args=(mqtt_sub_q, object_detected)
+            )
             command_p.start()
 
     if file:
@@ -89,4 +95,4 @@ if __name__ == "__main__":
 
         i2c_process = Process(target=i2c_process, args=())
 
-    main_thread(model_path, mqtt_pub_q, file_q)
+    main_thread(model_path, mqtt_pub_q, file_q, object_detected)

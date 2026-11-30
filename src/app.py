@@ -104,7 +104,9 @@ if __name__ == "__main__":
             mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
             mqtt_sub_process.start()
 
-            command_p = Process(target=command_process, args=(mqtt_sub_q,))
+            command_p = Process(
+                target=command_process, args=(mqtt_sub_q, object_detected)
+            )
             command_p.start()
 
     if file:
