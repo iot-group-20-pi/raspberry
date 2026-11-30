@@ -8,8 +8,8 @@ from numpy.typing import NDArray
 
 from utils.config import env
 
-# Tuple of (datetime ISO, result JSON|None, original image NDArray|None)
-FILE_DATA = tuple[str, str | None, NDArray | None]
+# Tuple of (datetime ISO, annotated image NDArray|None)
+FILE_DATA = tuple[str, NDArray | None]
 
 
 def file_thread(in_q: Queue[FILE_DATA], upload=False):
@@ -18,32 +18,26 @@ def file_thread(in_q: Queue[FILE_DATA], upload=False):
     uploader_q: Queue[str] | None = None
     if upload:
         uploader_q = Queue()
-        uploader_process = Process(target=_uploader_thread, args=(uploader_q,))
-        uploader_process.start()
+        uploader_p = Process(target=_uploader_process, args=(uploader_q,))
+        uploader_p.start()
 
     while True:
-        iso_datetime, result_json, original_img = in_q.get()
+        iso_datetime, annotated_img = in_q.get()
 
-        date_folder = os.path.join(env["DATA_FOLDER"], iso_datetime.split("T")[0])
+        date_str, time_str = iso_datetime.split("T")
+
+        date_folder = os.path.join(env["DATA_FOLDER"], date_str)
         Path(date_folder).mkdir(parents=True, exist_ok=True)
 
-        if result_json is not None:
-            filepath = os.path.join(date_folder, f"{iso_datetime}.json")
-            with open(filepath, "w") as file:
-                file.write(result_json)
-
-            if uploader_q is not None:
-                uploader_q.put(filepath)
-
-        if original_img is not None:
-            filepath = os.path.join(date_folder, f"{iso_datetime}-raw.jpg")
-            cv2.imwrite(filepath, original_img)
+        if annotated_img is not None:
+            filepath = os.path.join(date_folder, f"{time_str}.jpg")
+            cv2.imwrite(filepath, annotated_img)
 
             if uploader_q is not None:
                 uploader_q.put(filepath)
 
 
-def _uploader_thread(in_q: Queue[str]):
+def _uploader_process(in_q: Queue[str]):
     import boto3
     # from boto3.s3.transfer import S3UploadFailedError
 
@@ -56,7 +50,7 @@ def _uploader_thread(in_q: Queue[str]):
 
     while True:
         filepath = in_q.get()
-        filename = os.path.basename(filepath)
+        filename = "/".join(filepath.split("/")[-2:])
 
         with open(filepath, "rb") as file:
             s3_client.put_object(Bucket=env["BUCKET_NAME"], Key=filename, Body=file)

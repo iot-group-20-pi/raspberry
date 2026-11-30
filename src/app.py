@@ -9,7 +9,6 @@ from flask import Flask, Response, render_template
 
 from command import CommandList, command_process
 from file import FILE_DATA, file_thread
-from i2c import i2c_process
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from mqtt_subscribe import subscriber_thread
 
@@ -110,6 +109,8 @@ if __name__ == "__main__":
         command_p.start()
 
     if i2c:
+        from i2c import i2c_process
+
         i2c_process = Process(target=i2c_process, args=())
 
     app_process = Process(

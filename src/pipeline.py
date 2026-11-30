@@ -47,8 +47,7 @@ def result_pipeline(
     if file_q is not None:
         file_q.put(
             (
-                current_time.isoformat(timespec="microseconds"),
-                result.to_json(normalize=False, decimals=5),
-                result.orig_img,
+                current_time.isoformat(timespec="milliseconds"),
+                result.plot(),
             )
         )
