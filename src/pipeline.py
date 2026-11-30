@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from multiprocessing import Queue
+from multiprocessing.sharedctypes import Synchronized
 
 import torch
+from numpy.typing import NDArray
 from ultralytics.engine.results import Results
 
 from file import FILE_DATA
@@ -16,8 +18,9 @@ def result_pipeline(
     result: Results,
     mqtt_q: Queue[MQTT_PUB_DATA] | None = None,
     file_q: Queue[FILE_DATA] | None = None,
+    object_detected: Synchronized[int] | None = None,
     current_time: datetime | None = None,
-) -> None:
+) -> NDArray | None:
     if current_time is None:
         current_time = datetime.now(tz=UTC)
 
@@ -27,8 +30,13 @@ def result_pipeline(
             "The model result type mismatch, predict parameters may be wrong"
         )
 
-    # TODO: Check if detection criteria is met
-    if len(result.boxes.cls) == 0:
+    # TODO: Create a detection criteria
+    is_detected = len(result.boxes.cls) == 0
+
+    if object_detected is not None:
+        object_detected.value = 1 if is_detected else 0
+
+    if is_detected:
         return
 
     # ------ Send alerts
@@ -44,11 +52,14 @@ def result_pipeline(
 
         mqtt_q.put(("detection", json.dumps(payload)))
 
+    annotated_frame = result.plot()
     # ------ Save result files
     if file_q is not None:
         file_q.put(
             (
                 current_time.isoformat(timespec="milliseconds"),
-                result.plot(),
+                annotated_frame,
             )
         )
+
+    return annotated_frame

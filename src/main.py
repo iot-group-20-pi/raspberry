@@ -3,22 +3,27 @@ from multiprocessing import Process, Queue
 
 from ultralytics.engine.results import Results
 
+from command import command_process
 from file import FILE_DATA, file_thread
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
+from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
 from pipeline import result_pipeline
 from utils.camera import start_pi_camera
 from utils.model import get_model
 
 
 def main_thread(
-    model_path, out_mqtt_q: Queue[MQTT_PUB_DATA], out_file_q: Queue[FILE_DATA]
+    model_path,
+    out_mqtt_q: Queue[MQTT_PUB_DATA] | None,
+    out_file_q: Queue[FILE_DATA] | None,
 ):
     picam2 = start_pi_camera()
     model = get_model(model_path)
 
-    while True:
+    while picam2.is_open:
         current_time = datetime.now(tz=UTC)
         frame = picam2.capture_array()
+
         for result in model.predict(frame, verbose=False):
             # OPTIM: remove after everything works
             if not isinstance(result, Results):
@@ -26,6 +31,7 @@ def main_thread(
                     "The model result type mismatch, predict parameters may be wrong"
                 )
 
+            # TODO: maybe stream the image to somewhere
             result_pipeline(
                 result,
                 mqtt_q=out_mqtt_q,
@@ -39,16 +45,48 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("model_path", help="Path to the YOLO model")
+    parser.add_argument("--mqtt", default=True, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--file", default=True, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--upload", default=True, action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--command", default=True, action=argparse.BooleanOptionalAction
+    )
+    parser.add_argument("--i2c", default=True, action=argparse.BooleanOptionalAction)
+
     args = parser.parse_args()
+
     model_path = str(args.model_path)
+    mqtt = bool(args.mqtt)
+    file = bool(args.file)
+    upload = bool(args.upload)
+    command = bool(args.command)
+    i2c = bool(args.i2c)
 
-    mqtt_q: Queue[MQTT_PUB_DATA] = Queue()
-    file_q: Queue[FILE_DATA] = Queue()
+    mqtt_pub_q: Queue[MQTT_PUB_DATA] | None = None
+    mqtt_sub_q: Queue[MQTT_SUB_DATA] | None = None
+    file_q: Queue[FILE_DATA] | None = None
 
-    publisher_process = Process(target=publisher_thread, args=(mqtt_q,))
-    file_process = Process(target=file_thread, args=(file_q,))
-    main_process = Process(target=main_thread, args=(mqtt_q,))
+    if mqtt:
+        mqtt_pub_q = Queue()
+        mqtt_pub_process = Process(target=publisher_thread, args=(mqtt_pub_q,))
+        mqtt_pub_process.start()
 
-    publisher_process.start()
-    file_process.start()
-    main_process.start()
+        if command:
+            mqtt_sub_q = Queue()
+            mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
+            mqtt_sub_process.start()
+
+            command_p = Process(target=command_process, args=(mqtt_sub_q,))
+            command_p.start()
+
+    if file:
+        file_q = Queue()
+        file_process = Process(target=file_thread, args=(file_q, upload))
+        file_process.start()
+
+    if i2c:
+        from i2c import i2c_process
+
+        i2c_process = Process(target=i2c_process, args=())
+
+    main_thread(model_path, mqtt_pub_q, file_q)

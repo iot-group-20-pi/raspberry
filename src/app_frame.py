@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from multiprocessing import Queue
+from multiprocessing.sharedctypes import Synchronized
 
 import cv2
 from ultralytics import YOLO
@@ -12,7 +13,10 @@ from pipeline import result_pipeline
 
 
 def generate_frame_from_camera(
-    model: YOLO, mqtt_q: Queue[MQTT_PUB_DATA] | None, file_q: Queue[FILE_DATA] | None
+    model: YOLO,
+    mqtt_q: Queue[MQTT_PUB_DATA] | None,
+    file_q: Queue[FILE_DATA] | None,
+    object_detected: Synchronized[int] | None,
 ):
     cap = cv2.VideoCapture(0)
 
@@ -27,9 +31,12 @@ def generate_frame_from_camera(
                     "The model result type mismatch, predict parameters may be wrong"
                 )
 
-            result_pipeline(result, mqtt_q, file_q)
+            annotated_frame = result_pipeline(result, mqtt_q, file_q, object_detected)
 
-            success, annotated_img = cv2.imencode(".jpg", result.plot())
+            success, annotated_img = cv2.imencode(
+                ".jpg",
+                annotated_frame if annotated_frame is not None else result.plot(),
+            )
             if not success:
                 continue
 
@@ -45,6 +52,7 @@ def generate_frame_from_pi_camera(
     picam2,
     mqtt_q: Queue[MQTT_PUB_DATA] | None,
     file_q: Queue[FILE_DATA] | None,
+    object_detected: Synchronized[int] | None,
 ):
     # TODO: i do this to avoid libcamera module not found on laptop testing
     from picamera2 import Picamera2
@@ -61,9 +69,12 @@ def generate_frame_from_pi_camera(
                     "The model result type mismatch, predict parameters may be wrong"
                 )
 
-            result_pipeline(result, mqtt_q, file_q)
+            annotated_frame = result_pipeline(result, mqtt_q, file_q, object_detected)
 
-            success, annotated_img = cv2.imencode(".jpg", result.plot())
+            success, annotated_img = cv2.imencode(
+                ".jpg",
+                annotated_frame if annotated_frame is not None else result.plot(),
+            )
             if not success:
                 continue
 
@@ -75,7 +86,10 @@ def generate_frame_from_pi_camera(
 
 
 def generate_frame_from_video(
-    model: YOLO, mqtt_q: Queue[MQTT_PUB_DATA] | None, file_q: Queue[FILE_DATA] | None
+    model: YOLO,
+    mqtt_q: Queue[MQTT_PUB_DATA] | None,
+    file_q: Queue[FILE_DATA] | None,
+    object_detected: Synchronized[int] | None,
 ):
     for result in model.predict("video.mp4", vid_stride=30, stream=True, verbose=False):
         if not isinstance(result, Results):
@@ -83,9 +97,12 @@ def generate_frame_from_video(
                 "The model result type mismatch, predict parameters may be wrong"
             )
 
-        result_pipeline(result, mqtt_q, file_q)
+        annotated_frame = result_pipeline(result, mqtt_q, file_q, object_detected)
 
-        success, annotated_img = cv2.imencode(".jpg", result.plot())
+        success, annotated_img = cv2.imencode(
+            ".jpg",
+            annotated_frame if annotated_frame is not None else result.plot(),
+        )
         if not success:
             continue
 

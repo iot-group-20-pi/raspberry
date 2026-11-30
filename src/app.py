@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import json
-import time
-from multiprocessing import Process, Queue
+from multiprocessing import Process, Queue, Value
+from multiprocessing.sharedctypes import Synchronized
 from typing import Literal
 
 from flask import Flask, Response, render_template
 
-from command import CommandList, command_process
+from command import command_process
 from file import FILE_DATA, file_thread
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
-from mqtt_subscribe import subscriber_thread
+from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
 
 
 def app_thread(
@@ -18,6 +17,7 @@ def app_thread(
     frame: Literal["camera", "pi-camera", "video"] = "video",
     mqtt_q: Queue[MQTT_PUB_DATA] | None = None,
     file_q: Queue[FILE_DATA] | None = None,
+    object_detected: Synchronized[int] | None = None,
 ):
     app = Flask(__name__)
 
@@ -32,17 +32,21 @@ def app_thread(
         if frame == "camera":
             from app_frame import generate_frame_from_camera
 
-            generator = generate_frame_from_camera(model, mqtt_q, file_q)
+            generator = generate_frame_from_camera(
+                model, mqtt_q, file_q, object_detected
+            )
         elif frame == "pi-camera":
             from app_frame import generate_frame_from_pi_camera
 
             generator = generate_frame_from_pi_camera(
-                model, app.config["picam2"], mqtt_q, file_q
+                model, app.config["picam2"], mqtt_q, file_q, object_detected
             )
         else:
             from app_frame import generate_frame_from_video
 
-            generator = generate_frame_from_video(model, mqtt_q, file_q)
+            generator = generate_frame_from_video(
+                model, mqtt_q, file_q, object_detected
+            )
 
         return Response(generator, mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -72,6 +76,7 @@ if __name__ == "__main__":
         "--command", default=False, action=argparse.BooleanOptionalAction
     )
     parser.add_argument("--i2c", default=False, action=argparse.BooleanOptionalAction)
+
     args = parser.parse_args()
 
     model_path = str(args.model_path)
@@ -85,51 +90,31 @@ if __name__ == "__main__":
     from utils.model import get_model
 
     mqtt_pub_q: Queue[MQTT_PUB_DATA] | None = None
-    mqtt_sub_q: Queue[MQTT_PUB_DATA] | None = None
+    mqtt_sub_q: Queue[MQTT_SUB_DATA] | None = None
     file_q: Queue[FILE_DATA] | None = None
-    command_q: Queue[CommandList] | None = None
+    object_detected: Synchronized[int] = Value("d", 0)
 
     if mqtt:
         mqtt_pub_q = Queue()
         mqtt_pub_process = Process(target=publisher_thread, args=(mqtt_pub_q,))
         mqtt_pub_process.start()
 
-        mqtt_sub_q = Queue()
-        mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
-        mqtt_sub_process.start()
+        if command:
+            mqtt_sub_q = Queue()
+            mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
+            mqtt_sub_process.start()
+
+            command_p = Process(target=command_process, args=(mqtt_sub_q,))
+            command_p.start()
 
     if file:
         file_q = Queue()
         file_process = Process(target=file_thread, args=(file_q, upload))
         file_process.start()
 
-    if command:
-        command_q = Queue()
-        command_p = Process(target=command_process, args=(command_q,))
-        command_p.start()
-
     if i2c:
         from i2c import i2c_process
 
         i2c_process = Process(target=i2c_process, args=())
 
-    app_process = Process(
-        target=app_thread, args=(model_path, frame, mqtt_pub_q, file_q)
-    )
-    app_process.start()
-
-    while True:
-        if mqtt_sub_q is not None and command_q is not None:
-            topic, payload = mqtt_sub_q.get()
-            if topic == "command":
-                data = json.loads(payload)
-                # if command is from less than past 30 seconds
-                if ((time.time_ns() - data["timestamp"]) < 30e9) and data[
-                    "command"
-                ] in [
-                    "buzzer_on",
-                    "buzzer_off",
-                    "gate_open",
-                    "gate_close",
-                ]:
-                    command_q.put(data["command"])
+    app_thread(model_path, frame, mqtt_pub_q, file_q)
