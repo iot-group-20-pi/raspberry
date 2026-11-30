@@ -43,7 +43,7 @@ def fmt(value, unit):
     return "ERROR" if math.isnan(value) else f"{value}{unit}"
 
 
-def handle_message(text: str, out_q: Queue[MQTT_PUB_DATA] | None = None):
+def handle_message(text: str, out_q: Queue[MQTT_PUB_DATA] | None = None, verbose=False):
     timestamp = time.time_ns()
 
     if text == "TRAIN_PASSED":
@@ -62,21 +62,31 @@ def handle_message(text: str, out_q: Queue[MQTT_PUB_DATA] | None = None):
             "light": data.get("LIGHT", math.nan),
             "timestamp": timestamp,
         }
-        valid_payload = {k: v for k, v in payload.items() if math.isnan(v)}
+        if data.get("LED") is not None:
+            payload["led_on"] = data.get("LED") == 1
+
+        valid_payload = {
+            k: v
+            for k, v in payload.items()
+            if isinstance(v, (str, bool))
+            or (isinstance(v, (int, float)) and not math.isnan(v))
+        }
         if out_q is not None:
             out_q.put(("sensors", json.dumps(valid_payload)))
+            if verbose:
+                print(json.dumps(valid_payload))
         else:
             print(valid_payload)
     else:
         print("Unknown message:", repr(text))
 
 
-def i2c_process(out_q: Queue[MQTT_PUB_DATA] | None = None) -> NoReturn:
+def i2c_process(out_q: Queue[MQTT_PUB_DATA] | None = None, verbose=False) -> NoReturn:
     while True:
         try:
             text = read_esp()
             if text and text != "NONE":
-                handle_message(text, out_q)
+                handle_message(text, out_q, verbose)
         except OSError as e:
             print("I2C read failed:", e)  # check wiring / ESP32 power
             time.sleep(5)
@@ -98,4 +108,4 @@ if __name__ == "__main__":
         mqtt_pub_process = Process(target=publisher_thread, args=(mqtt_pub_q,))
         mqtt_pub_process.start()
 
-    i2c_process(mqtt_pub_q)
+    i2c_process(mqtt_pub_q, verbose=True)

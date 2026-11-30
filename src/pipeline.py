@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from functools import reduce
 from multiprocessing import Queue
 
 import torch
@@ -31,23 +31,17 @@ def result_pipeline(
         return
 
     # ------ Send alerts
-    # TODO: data format
-    cls, count = result.boxes.cls.unique(return_counts=True)
-    message = " ".join(
-        reduce(
-            lambda carry, i: carry + [f"({result.names[cls[i].item()]}:{count[i]})"],
-            range(len(cls)),
-            [],
-        )
-    )
-
     if mqtt_q is not None:
-        mqtt_q.put(
-            (
-                "detection",
-                f"{current_time.isoformat(timespec='microseconds')}: {message}",
-            )
-        )
+        cls, count = result.boxes.cls.unique(return_counts=True)
+        payload = {
+            "device": "cluster0-raspberry",
+            "timestamp": int(current_time.timestamp() * 1e9),
+            "object": {
+                result.names[cls[i].item()]: count[i].item() for i in range(len(cls))
+            },
+        }
+
+        mqtt_q.put(("detection", json.dumps(payload)))
 
     # ------ Save result files
     if file_q is not None:
