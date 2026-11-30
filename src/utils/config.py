@@ -20,6 +20,7 @@ env = {
         "ACCESS_KEY_ID": os.getenv("AWS_ACCESS_KEY_ID"),
         "SECRET_ACCESS_KEY": os.getenv("AWS_SECRET_ACCESS_KEY"),
     },
-    "DATA_FOLDER": os.getenv("DATA_FOLDER"),
+    "DEVICE_NAME": os.getenv("DEVICE_NAME", default="raspberry"),
+    "DATA_FOLDER": os.getenv("DATA_FOLDER", default="data"),
     "BUCKET_NAME": os.getenv("BUCKET_NAME"),
 }

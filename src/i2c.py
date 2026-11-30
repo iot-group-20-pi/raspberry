@@ -11,6 +11,7 @@ from typing import NoReturn
 from smbus2 import SMBus, i2c_msg
 
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
+from utils.config import env
 
 ADDR = 0x08  # ESP32 I2C address
 MSG_SIZE = 96  # must match MSG_SIZE in ESP32
@@ -47,14 +48,23 @@ def handle_message(text: str, out_q: Queue[MQTT_PUB_DATA] | None = None, verbose
     timestamp = time.time_ns()
 
     if text == "TRAIN_PASSED":
-        # TODO: send to train topic
-        print("Train passed")
-    elif text.startswith("TEMP:"):
-        # TODO: send to sensor topic
-        data = parse_sensors(text)
-        # TODO: also do something with LED status
         payload = {
-            "device": "cluster0-raspberry",
+            "device": env["DEVICE_NAME"],
+            "passed": True,
+            "timestamp": timestamp,
+        }
+
+        if out_q is not None:
+            out_q.put(("train", json.dumps(payload)))
+            if verbose:
+                print(json.dumps(payload))
+        else:
+            print(payload)
+
+    elif text.startswith("TEMP:"):
+        data = parse_sensors(text)
+        payload = {
+            "device": env["DEVICE_NAME"],
             "temp_dht11": data.get("TEMP", math.nan),
             "temp_bmp180": data.get("BTEMP", math.nan),
             "humidity": data.get("HUM", math.nan),

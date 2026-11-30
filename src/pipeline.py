@@ -9,6 +9,7 @@ from ultralytics.engine.results import Results
 
 from file import FILE_DATA
 from mqtt_publish import MQTT_PUB_DATA
+from utils.config import env
 
 
 def result_pipeline(
@@ -34,7 +35,7 @@ def result_pipeline(
     if mqtt_q is not None:
         cls, count = result.boxes.cls.unique(return_counts=True)
         payload = {
-            "device": "cluster0-raspberry",
+            "device": env["DEVICE_NAME"],
             "timestamp": int(current_time.timestamp() * 1e9),
             "object": {
                 result.names[cls[i].item()]: count[i].item() for i in range(len(cls))
