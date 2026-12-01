@@ -33,8 +33,8 @@ def publisher_thread(in_q: Queue[MQTT_PUB_DATA], verbose=False):
             mqttc.loop_start()
             while True:
                 topic, message = in_q.get()
-                # if verbose:
-                # print(f"mqtt_pub ({topic}): {message}")
+                if verbose:
+                    print(f"mqtt_pub ({topic}): {message}")
                 mqttc.publish(topic, message)
 
             mqttc.loop_stop()

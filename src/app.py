@@ -76,6 +76,9 @@ if __name__ == "__main__":
         "--command", default=False, action=argparse.BooleanOptionalAction
     )
     parser.add_argument("--i2c", default=False, action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--verbose", default=False, action=argparse.BooleanOptionalAction
+    )
 
     args = parser.parse_args()
 
@@ -86,6 +89,7 @@ if __name__ == "__main__":
     upload = bool(args.upload)
     command = bool(args.command)
     i2c = bool(args.i2c)
+    verbose = bool(args.verbose)
 
     from utils.model import get_model
 
@@ -96,11 +100,11 @@ if __name__ == "__main__":
 
     if mqtt:
         mqtt_pub_q = Queue()
-        mqtt_pub_p = Process(target=publisher_thread, args=(mqtt_pub_q,))
+        mqtt_pub_p = Process(target=publisher_thread, args=(mqtt_pub_q, verbose))
         mqtt_pub_p.start()
 
         mqtt_sub_q = Queue()
-        mqtt_sub_p = Process(target=subscriber_thread, args=(mqtt_sub_q,))
+        mqtt_sub_p = Process(target=subscriber_thread, args=(mqtt_sub_q, verbose))
         mqtt_sub_p.start()
 
     if mqtt and command:
@@ -120,4 +124,4 @@ if __name__ == "__main__":
         i2c_p = Process(target=i2c_process, args=(mqtt_pub_q, True))
         i2c_p.start()
 
-    app_thread(model_path, frame, mqtt_pub_q, file_q)
+    app_thread(model_path, frame, mqtt_pub_q, file_q, object_detected)

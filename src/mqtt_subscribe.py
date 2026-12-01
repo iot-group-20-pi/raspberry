@@ -65,15 +65,15 @@ def subscriber_thread(out_q: Queue[MQTT_SUB_DATA], verbose=False):
             client.subscribe([("command", 2), ("train", 2)])
 
     def on_message(client: Client, userdata, message: MQTTMessage):
-        print("mqtt_sub", f"{message.topic}, {message.payload}")
+        if verbose:
+            print("mqtt_sub", f"{message.topic}, {message.payload}")
         if message.topic in ["command", "train"]:
             out_q.put((message.topic, message.payload))
 
     mqttc = MQTTClient()
     mqttc.on_subscribe = on_subscribe
     mqttc.on_connect = on_connect
-    if verbose:
-        mqttc.on_message = on_message
+    mqttc.on_message = on_message
     mqttc.on_unsubscribe = on_unsubscribe
     mqttc.connect()
     mqttc.loop_forever()

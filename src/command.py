@@ -138,6 +138,24 @@ def handle_train_passed():
         handle_command("buzzer_off")
 
 
+def send_status(
+    mqtt_out_q: Queue[MQTT_PUB_DATA],
+):
+    mqtt_out_q.put(
+        (
+            "status",
+            json.dumps(
+                {
+                    "device": env["DEVICE_NAME"],
+                    "timestamp": time.time_ns(),
+                    "buzzer_on": buzzer_on,
+                    "gate_open": gate_open,
+                }
+            ),
+        )
+    )
+
+
 def status_thread(
     mqtt_out_q: Queue[MQTT_PUB_DATA],
 ):
@@ -146,19 +164,7 @@ def status_thread(
     while True:
         time.sleep(4)
         if (time.time() - start_time) > 15:
-            mqtt_out_q.put(
-                (
-                    "status",
-                    json.dumps(
-                        {
-                            "device": env["DEVICE_NAME"],
-                            "timestamp": time.time_ns(),
-                            "buzzer_on": buzzer_on,
-                            "gate_open": gate_open,
-                        }
-                    ),
-                )
-            )
+            send_status(mqtt_out_q)
             start_time = time.time()
 
 
@@ -186,6 +192,9 @@ def command_process(
                 ] in ["buzzer_on", "buzzer_off", "gate_open", "gate_close"]:
                     handle_command(data["command"])
 
+                if mqtt_out_q is not None:
+                    send_status(mqtt_out_q)
+
             if topic == "train":
                 try:
                     data = json.loads(payload)
@@ -199,6 +208,9 @@ def command_process(
                         handle_train_detected(object_detected)
                     elif data.get("passed"):
                         handle_train_passed()
+
+                if mqtt_out_q is not None:
+                    send_status(mqtt_out_q)
 
     except KeyboardInterrupt:
         global buzzer_on
