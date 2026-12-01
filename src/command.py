@@ -159,13 +159,9 @@ def send_status(
 def status_thread(
     mqtt_out_q: Queue[MQTT_PUB_DATA],
 ):
-    start_time = time.time()
-
     while True:
-        time.sleep(4)
-        if (time.time() - start_time) > 15:
-            send_status(mqtt_out_q)
-            start_time = time.time()
+        send_status(mqtt_out_q)
+        time.sleep(15)
 
 
 def command_process(
