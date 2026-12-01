@@ -96,27 +96,28 @@ if __name__ == "__main__":
 
     if mqtt:
         mqtt_pub_q = Queue()
-        mqtt_pub_process = Process(target=publisher_thread, args=(mqtt_pub_q,))
-        mqtt_pub_process.start()
+        mqtt_pub_p = Process(target=publisher_thread, args=(mqtt_pub_q,))
+        mqtt_pub_p.start()
 
-        if command:
-            mqtt_sub_q = Queue()
-            mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
-            mqtt_sub_process.start()
+        mqtt_sub_q = Queue()
+        mqtt_sub_p = Process(target=subscriber_thread, args=(mqtt_sub_q,))
+        mqtt_sub_p.start()
 
-            command_p = Process(
-                target=command_process, args=(mqtt_sub_q, object_detected)
-            )
-            command_p.start()
+    if mqtt and command:
+        command_p = Process(
+            target=command_process, args=(mqtt_sub_q, object_detected, mqtt_pub_q)
+        )
+        command_p.start()
 
     if file:
         file_q = Queue()
-        file_process = Process(target=file_thread, args=(file_q, upload))
-        file_process.start()
+        file_p = Process(target=file_thread, args=(file_q, upload))
+        file_p.start()
 
     if i2c:
         from i2c import i2c_process
 
-        i2c_process = Process(target=i2c_process, args=())
+        i2c_p = Process(target=i2c_process, args=(mqtt_pub_q, True))
+        i2c_p.start()
 
     app_thread(model_path, frame, mqtt_pub_q, file_q)

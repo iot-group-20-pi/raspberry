@@ -39,7 +39,7 @@ def file_thread(in_q: Queue[FILE_DATA], upload=False):
 
 def _uploader_process(in_q: Queue[str]):
     import boto3
-    # from boto3.s3.transfer import S3UploadFailedError
+    from boto3.s3.transfer import S3UploadFailedError
 
     s3_client = boto3.client(
         "s3",
@@ -52,9 +52,10 @@ def _uploader_process(in_q: Queue[str]):
         filepath = in_q.get()
         filename = "/".join(filepath.split("/")[-2:])
 
-        with open(filepath, "rb") as file:
-            s3_client.put_object(Bucket=env["BUCKET_NAME"], Key=filename, Body=file)
+        try:
+            with open(filepath, "rb") as file:
+                s3_client.put_object(Bucket=env["BUCKET_NAME"], Key=filename, Body=file)
 
-        # except S3UploadFailedError as err:
-        #     print(f"Couldn't upload file {filename} to {bucket.name}.")
-        #     print(f"\t{err}")
+        except S3UploadFailedError as err:
+            print(f"Couldn't upload file {filename} to {bucket.name}.")
+            print(f"\t{err}")

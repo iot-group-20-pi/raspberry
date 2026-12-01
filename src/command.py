@@ -7,22 +7,12 @@ from multiprocessing.sharedctypes import Synchronized
 from threading import Thread
 from typing import Literal
 
+from gpiozero import PWMOutputDevice
+from RPi import GPIO
+
+from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
-
-# from RPi import GPIO
-#
-# GPIO.setmode(GPIO.BCM)
-
-# Buzzer_PIN = 13
-# GPIO.setup(Buzzer_PIN, GPIO.OUT, initial=GPIO.LOW)
-#
-# SERVO_PIN = 18  # Use GPIO18 (Pin 12)
-# GPIO.setmode(GPIO.BCM)
-# GPIO.setup(SERVO_PIN, GPIO.OUT)
-#
-# # Start PWM with 50Hz frequency
-# pwm = GPIO.PWM(SERVO_PIN, 50)
-# pwm.start(0)
+from utils.config import env
 
 buzzer_on = False
 gate_open = True
@@ -34,10 +24,15 @@ observe_t: Thread | None = None
 
 
 def _buzzer_wait(on: bool, second: float):
+    buzzer = PWMOutputDevice(13)
+    buzzer.frequency = 400
+
     if buzzer_on:
-        # GPIO.output(Buzzer_PIN, GPIO.HIGH if on else GPIO.LOW)
+        buzzer.value = 1 if on else 0
         print("^" if on else "_", flush=True, end="")
         time.sleep(second)
+
+    buzzer.value = 0
 
 
 def buzzer_thread():
@@ -51,28 +46,37 @@ def buzzer_thread():
         _buzzer_wait(True, 0.33)
         _buzzer_wait(False, 0.66)
 
-    # GPIO.output(Buzzer_PIN, GPIO.LOW)
+
+def set_angle(angle):
+    SERVO_PIN = 18  # Use GPIO18 (Pin 12)
+    GPIO.setmode(GPIO.BCM)
+    GPIO.setup(SERVO_PIN, GPIO.OUT)
+
+    pwm = GPIO.PWM(SERVO_PIN, 50)
+    pwm.start(0)
+
+    duty_cycle = (angle / 18) + 2.5  # Convert angle to duty cycle
+    GPIO.output(SERVO_PIN, True)
+    pwm.ChangeDutyCycle(duty_cycle)
+    time.sleep(0.5)  # Wait for servo to move
+    GPIO.output(SERVO_PIN, False)
+    pwm.ChangeDutyCycle(0)
 
 
 def move_servo(open: bool):
-    # GPIO.output(SERVO_PIN, True)
     if open:
-        print("opening")
-        # pwm.ChangeDutyCycle(7.5) # Tells the servo to turn to the neutral position ( at 0 deg position )
+        set_angle(95)
     else:
-        print("closing")
-        # pwm.ChangeDutyCycle(5) # Tells the servo to turn to the left ( -90 deg position )
-
-    time.sleep(0.5)  # Wait for servo to move
-    # GPIO.output(SERVO_PIN, False)
+        set_angle(85)
 
 
 def set_is_gate_open(open: bool):
     global gate_open, servo_t, keep_observing
 
     keep_observing = False
-    if servo_t is None or not servo_t.is_alive():
+    if gate_open != open and (servo_t is None or not servo_t.is_alive()):
         gate_open = open
+        print(f"setting gate to {open}")
         servo_t = Thread(target=move_servo, args=(open,))
         servo_t.start()
 
@@ -116,6 +120,7 @@ def handle_train_detected(object_detected: Synchronized[int] | None):
     if observe_t is not None and observe_t.is_alive():
         return
 
+    print("observe_t passed")
     if object_detected is None or object_detected.value == 0:
         handle_command("gate_close")
     else:
@@ -133,10 +138,40 @@ def handle_train_passed():
         handle_command("buzzer_off")
 
 
+def status_thread(
+    mqtt_out_q: Queue[MQTT_PUB_DATA],
+):
+    start_time = time.time()
+
+    while True:
+        time.sleep(4)
+        if (time.time() - start_time) > 15:
+            mqtt_out_q.put(
+                (
+                    "status",
+                    json.dumps(
+                        {
+                            "device": env["DEVICE_NAME"],
+                            "timestamp": time.time_ns(),
+                            "buzzer_on": buzzer_on,
+                            "gate_open": gate_open,
+                        }
+                    ),
+                )
+            )
+            start_time = time.time()
+
+
 def command_process(
-    mqtt_in_q: Queue[MQTT_SUB_DATA], object_detected: Synchronized[int] | None
+    mqtt_in_q: Queue[MQTT_SUB_DATA],
+    object_detected: Synchronized[int] | None,
+    mqtt_out_q: Queue[MQTT_PUB_DATA] | None,
 ):
     try:
+        if mqtt_out_q is not None:
+            status_t = Thread(target=status_thread, args=(mqtt_out_q,))
+            status_t.start()
+
         while True:
             topic, payload = mqtt_in_q.get()
             if topic == "command":
@@ -157,14 +192,10 @@ def command_process(
                 except json.JSONDecodeError:
                     continue
 
-                print(data)
-
                 if (
                     time.time_ns() - data["timestamp"]
                 ) < 60e9:  # if command is from less than past 60 seconds
-                    if data.get("detected") and data.get("passed"):
-                        handle_train_passed()
-                    elif data.get("detected"):
+                    if data.get("detected"):
                         handle_train_detected(object_detected)
                     elif data.get("passed"):
                         handle_train_passed()
@@ -175,7 +206,10 @@ def command_process(
             buzzer_on = False
             buzzer_t.join()
 
-        # GPIO.cleanup()
+        if not gate_open:
+            move_servo(True)
+
+        GPIO.cleanup()
 
 
 if __name__ == "__main__":
@@ -187,18 +221,28 @@ if __name__ == "__main__":
 
     mqtt = bool(args.mqtt)
 
-    mqtt_sub_q = Queue()
+    mqtt_sub_q = None
+    mqtt_pub_q = None
 
     if mqtt:
+        mqtt_pub_q = Queue()
+        mqtt_pub_p = Process(target=publisher_thread, args=(mqtt_pub_q,))
+        mqtt_pub_p.start()
+
+        mqtt_sub_q = Queue()
         mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
         mqtt_sub_process.start()
 
     object_detected: Synchronized[int] = Value("d", 0)
 
-    command_p = Process(target=command_process, args=(mqtt_sub_q, object_detected))
+    command_p = Process(
+        target=command_process, args=(mqtt_sub_q, object_detected, mqtt_pub_q)
+    )
     command_p.start()
 
     if not mqtt:
+        mqtt_sub_q = Queue()
+
         while True:
             command = input("Enter command|detected|passed|obj_yes|obj_no: ")
             if command in ["buzzer_on", "buzzer_off", "gate_open", "gate_close"]:
@@ -228,3 +272,5 @@ if __name__ == "__main__":
             elif command == "obj_no":
                 print("objected not detected")
                 object_detected.value = False
+
+    command_p.join()

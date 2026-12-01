@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from multiprocessing import Queue
+import time
 from typing import Literal
 
 from paho.mqtt.client import Client, PayloadType
@@ -9,7 +10,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from mqtt_client import MQTTClient
 
-MQTT_TOPIC = Literal["detection", "sensors", "train"]
+MQTT_TOPIC = Literal["detection", "sensors", "train", "status"]
 MQTT_PUB_DATA = tuple[MQTT_TOPIC, PayloadType]
 
 
@@ -23,16 +24,25 @@ def on_publish(
     print("on_publish", reason_code)
 
 
-def publisher_thread(in_q: Queue[MQTT_PUB_DATA]):
-    mqttc = MQTTClient()
-    mqttc.connect()
-
-    mqttc.loop_start()
+def publisher_thread(in_q: Queue[MQTT_PUB_DATA], verbose=False):
     while True:
-        topic, message = in_q.get()
-        mqttc.publish(topic, message)
+        mqttc = MQTTClient()
+        try:
+            mqttc.connect()
 
-    mqttc.loop_stop()
+            mqttc.loop_start()
+            while True:
+                topic, message = in_q.get()
+                # if verbose:
+                # print(f"mqtt_pub ({topic}): {message}")
+                mqttc.publish(topic, message)
+
+            mqttc.loop_stop()
+        except Exception as e:
+            print("mqtt_pub_process error retrying", e)
+            mqttc.disconnect()
+            mqttc.loop_stop()
+            time.sleep(5)
 
 
 if __name__ == "__main__":
