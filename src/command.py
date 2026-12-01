@@ -4,23 +4,37 @@ import json
 import time
 from multiprocessing import Process, Queue, Value
 from multiprocessing.sharedctypes import Synchronized
-from threading import Thread
+from queue import Queue as ThreadQueue
+from threading import Lock, Thread, Timer
 from typing import Literal
 
 from gpiozero import PWMOutputDevice
-from RPi import GPIO
 
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
+from servo import close_device as close_servo
+from servo import move_gate
 from utils.config import env
 
+COMMANDS = ["buzzer_on", "buzzer_off", "gate_open", "gate_close"]
+TRAIN_GATE_SECONDS = 10  # how long the barricade stays closed after "train"
+
 buzzer_on = False
-gate_open = True
+gate_open = True  # requested gate state (the servo worker follows it)
+servo_is_open = True  # physical gate state, only changed by the servo worker
 keep_observing = False
 
 buzzer_t: Thread | None = None
 servo_t: Thread | None = None
 observe_t: Thread | None = None
+train_timer: Timer | None = None
+
+_gate_q: ThreadQueue[bool | None] = ThreadQueue()
+_train_lock = Lock()
+_mqtt_out_q: Queue[MQTT_PUB_DATA] | None = None
+
+
+# ------ Buzzer
 
 
 def _buzzer_wait(on: bool, second: float):
@@ -47,38 +61,53 @@ def buzzer_thread():
         _buzzer_wait(False, 0.66)
 
 
-def set_angle(angle):
-    SERVO_PIN = 18  # Use GPIO18 (Pin 12)
-    GPIO.setmode(GPIO.BCM)
-    GPIO.setup(SERVO_PIN, GPIO.OUT)
-
-    pwm = GPIO.PWM(SERVO_PIN, 50)
-    pwm.start(0)
-
-    duty_cycle = (angle / 18) + 2.5  # Convert angle to duty cycle
-    GPIO.output(SERVO_PIN, True)
-    pwm.ChangeDutyCycle(duty_cycle)
-    time.sleep(0.5)  # Wait for servo to move
-    GPIO.output(SERVO_PIN, False)
-    pwm.ChangeDutyCycle(0)
+# ------ Gate (servo)
 
 
-def move_servo(open: bool):
-    if open:
-        set_angle(95)
-    else:
-        set_angle(85)
+def _servo_worker():
+    """Moves the servo one request at a time, in the order requested.
+
+    Requests are queued instead of dropped, so an "open" that arrives while
+    the gate is still closing is not lost.
+    """
+    global servo_is_open
+
+    while True:
+        target = _gate_q.get()
+        if target is None:
+            return
+        if target != servo_is_open:
+            print(f"moving gate {'open' if target else 'closed'}")
+            move_gate(target)
+            servo_is_open = target
+
+
+def _ensure_servo_worker():
+    global servo_t
+    if servo_t is None or not servo_t.is_alive():
+        servo_t = Thread(target=_servo_worker, daemon=True)
+        servo_t.start()
 
 
 def set_is_gate_open(open: bool):
-    global gate_open, servo_t, keep_observing
+    global gate_open, keep_observing
 
     keep_observing = False
-    if gate_open != open and (servo_t is None or not servo_t.is_alive()):
+    if gate_open != open:
         gate_open = open
         print(f"setting gate to {open}")
-        servo_t = Thread(target=move_servo, args=(open,))
-        servo_t.start()
+        _ensure_servo_worker()
+        _gate_q.put(open)
+
+
+# ------ Commands
+
+
+def cancel_train_countdown():
+    global train_timer
+    if train_timer is not None:
+        train_timer.cancel()
+        train_timer = None
 
 
 def handle_command(
@@ -90,17 +119,24 @@ def handle_command(
         case "buzzer_on":
             if not buzzer_on and (buzzer_t is None or not buzzer_t.is_alive()):
                 buzzer_on = True
-                buzzer_t = Thread(target=buzzer_thread)
+                buzzer_t = Thread(target=buzzer_thread, daemon=True)
                 buzzer_t.start()
         case "buzzer_off":
             buzzer_on = False
         case "gate_open":
+            # a manual gate command takes over from the train countdown
+            cancel_train_countdown()
             set_is_gate_open(True)
         case "gate_close":
+            cancel_train_countdown()
             set_is_gate_open(False)
 
 
+# ------ Train
+
+
 def _observe_thread(object_detected: Synchronized[int] | None):
+    """Wait until nothing is in the way, then close the gate."""
     global keep_observing
     keep_observing = True
 
@@ -108,39 +144,59 @@ def _observe_thread(object_detected: Synchronized[int] | None):
         time.sleep(0.5)
 
     if keep_observing:
-        handle_command("gate_close")
+        set_is_gate_open(False)
         keep_observing = False
+        send_status()
 
 
-def handle_train_detected(object_detected: Synchronized[int] | None):
-    global observe_t
+def _train_countdown_done():
+    global keep_observing, train_timer
 
-    handle_command("buzzer_on")
+    with _train_lock:
+        train_timer = None
+        print("train countdown finished, opening gate")
+        keep_observing = False
+        set_is_gate_open(True)
+        handle_command("buzzer_off")
+    send_status()
 
-    if observe_t is not None and observe_t.is_alive():
+
+def handle_train(object_detected: Synchronized[int] | None):
+    """A train is coming: buzzer on, close the gate (once nothing is in the
+    way), then open it again after TRAIN_GATE_SECONDS.
+
+    Another "train" message during the countdown restarts the countdown.
+    """
+    global observe_t, train_timer
+
+    with _train_lock:
+        handle_command("buzzer_on")
+
+        if observe_t is None or not observe_t.is_alive():
+            if object_detected is None or object_detected.value == 0:
+                set_is_gate_open(False)
+            else:
+                print("object in the way, waiting before closing the gate")
+                observe_t = Thread(
+                    target=_observe_thread, args=(object_detected,), daemon=True
+                )
+                observe_t.start()
+
+        cancel_train_countdown()
+        train_timer = Timer(TRAIN_GATE_SECONDS, _train_countdown_done)
+        train_timer.daemon = True
+        train_timer.start()
+        print(f"train: gate opens again in {TRAIN_GATE_SECONDS}s")
+
+
+# ------ Status
+
+
+def send_status(mqtt_out_q: Queue[MQTT_PUB_DATA] | None = None):
+    mqtt_out_q = mqtt_out_q if mqtt_out_q is not None else _mqtt_out_q
+    if mqtt_out_q is None:
         return
 
-    print("observe_t passed")
-    if object_detected is None or object_detected.value == 0:
-        handle_command("gate_close")
-    else:
-        observe_t = Thread(target=_observe_thread, args=(object_detected,))
-        observe_t.start()
-
-
-def handle_train_passed():
-    global keep_observing
-
-    keep_observing = False
-    if not gate_open:
-        handle_command("gate_open")
-    if buzzer_on:
-        handle_command("buzzer_off")
-
-
-def send_status(
-    mqtt_out_q: Queue[MQTT_PUB_DATA],
-):
     mqtt_out_q.put(
         (
             "status",
@@ -164,60 +220,67 @@ def status_thread(
         time.sleep(15)
 
 
+def _is_fresh(data: dict, max_age_sec: float) -> bool:
+    timestamp = data.get("timestamp")
+    if not isinstance(timestamp, (int, float)):
+        return True  # no timestamp, assume it is current
+    return (time.time_ns() - timestamp) < max_age_sec * 1e9
+
+
 def command_process(
     mqtt_in_q: Queue[MQTT_SUB_DATA],
     object_detected: Synchronized[int] | None,
     mqtt_out_q: Queue[MQTT_PUB_DATA] | None,
 ):
+    global _mqtt_out_q, buzzer_on, keep_observing
+    _mqtt_out_q = mqtt_out_q
+
     try:
+        _ensure_servo_worker()
+
         if mqtt_out_q is not None:
-            status_t = Thread(target=status_thread, args=(mqtt_out_q,))
+            status_t = Thread(target=status_thread, args=(mqtt_out_q,), daemon=True)
             status_t.start()
 
         while True:
             topic, payload = mqtt_in_q.get()
+
+            try:
+                data = json.loads(payload)
+            except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+
             if topic == "command":
-                try:
-                    data = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-
                 # if command is from less than past 30 seconds
-                if ((time.time_ns() - data["timestamp"]) < 30e9) and data[
-                    "command"
-                ] in ["buzzer_on", "buzzer_off", "gate_open", "gate_close"]:
+                if _is_fresh(data, 30) and data.get("command") in COMMANDS:
                     handle_command(data["command"])
+                send_status()
 
-                if mqtt_out_q is not None:
-                    send_status(mqtt_out_q)
-
-            if topic == "train":
-                try:
-                    data = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-
-                if (
-                    time.time_ns() - data["timestamp"]
-                ) < 60e9:  # if command is from less than past 60 seconds
-                    if data.get("detected"):
-                        handle_train_detected(object_detected)
-                    elif data.get("passed"):
-                        handle_train_passed()
-
-                if mqtt_out_q is not None:
-                    send_status(mqtt_out_q)
+            elif topic == "train":
+                # any "train" message starts the close -> countdown -> open cycle
+                if _is_fresh(data, 60):
+                    handle_train(object_detected)
+                send_status()
 
     except KeyboardInterrupt:
-        global buzzer_on
+        pass
+    finally:
+        cancel_train_countdown()
+        keep_observing = False
+
         if buzzer_t is not None and buzzer_t.is_alive():
             buzzer_on = False
             buzzer_t.join()
 
-        if not gate_open:
-            move_servo(True)
+        # leave the gate open on exit
+        _gate_q.put(True)
+        _gate_q.put(None)
+        if servo_t is not None:
+            servo_t.join(timeout=5)
 
-        GPIO.cleanup()
+        close_servo()
 
 
 if __name__ == "__main__":
@@ -229,7 +292,7 @@ if __name__ == "__main__":
 
     mqtt = bool(args.mqtt)
 
-    mqtt_sub_q = None
+    mqtt_sub_q: Queue[MQTT_SUB_DATA] = Queue()
     mqtt_pub_q = None
 
     if mqtt:
@@ -237,11 +300,10 @@ if __name__ == "__main__":
         mqtt_pub_p = Process(target=publisher_thread, args=(mqtt_pub_q,))
         mqtt_pub_p.start()
 
-        mqtt_sub_q = Queue()
         mqtt_sub_process = Process(target=subscriber_thread, args=(mqtt_sub_q,))
         mqtt_sub_process.start()
 
-    object_detected: Synchronized[int] = Value("d", 0)
+    object_detected: Synchronized[int] = Value("i", 0)
 
     command_p = Process(
         target=command_process, args=(mqtt_sub_q, object_detected, mqtt_pub_q)
@@ -249,36 +311,24 @@ if __name__ == "__main__":
     command_p.start()
 
     if not mqtt:
-        mqtt_sub_q = Queue()
-
         while True:
-            command = input("Enter command|detected|passed|obj_yes|obj_no: ")
-            if command in ["buzzer_on", "buzzer_off", "gate_open", "gate_close"]:
+            command = input(f"Enter {'|'.join(COMMANDS)}|train|obj_yes|obj_no: ")
+            if command in COMMANDS:
                 mqtt_sub_q.put(
                     (
                         "command",
                         json.dumps({"command": command, "timestamp": time.time_ns()}),
                     )
                 )
-            elif command == "detected":
+            elif command == "train":
                 mqtt_sub_q.put(
-                    (
-                        "train",
-                        json.dumps({"detected": True, "timestamp": time.time_ns()}),
-                    )
-                )
-            elif command == "passed":
-                mqtt_sub_q.put(
-                    (
-                        "train",
-                        json.dumps({"passed": True, "timestamp": time.time_ns()}),
-                    )
+                    ("train", json.dumps({"timestamp": time.time_ns()}))
                 )
             elif command == "obj_yes":
-                print("objected detected")
-                object_detected.value = True
+                print("object detected")
+                object_detected.value = 1
             elif command == "obj_no":
-                print("objected not detected")
-                object_detected.value = False
+                print("object not detected")
+                object_detected.value = 0
 
     command_p.join()

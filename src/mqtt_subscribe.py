@@ -9,7 +9,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from mqtt_client import MQTTClient
 
-MQTT_SUB_TOPIC = Literal["command"]
+MQTT_SUB_TOPIC = Literal["command", "train"]
 MQTT_SUB_DATA = tuple[MQTT_SUB_TOPIC, PayloadType]
 
 

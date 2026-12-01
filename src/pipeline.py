@@ -31,12 +31,13 @@ def result_pipeline(
         )
 
     # TODO: Create a detection criteria
-    is_detected = len(result.boxes.cls) == 0
+    # object_detected = 1 means something is in the way of the barricade
+    is_detected = len(result.boxes.cls) > 0
 
     if object_detected is not None:
         object_detected.value = 1 if is_detected else 0
 
-    if is_detected:
+    if not is_detected:
         return
 
     # ------ Send alerts

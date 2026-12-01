@@ -10,7 +10,9 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from mqtt_client import MQTTClient
 
-MQTT_TOPIC = Literal["detection", "sensors", "train", "status"]
+# "train" is not published by the Pi: it subscribes to it (publishing it would
+# re-trigger its own barricade)
+MQTT_TOPIC = Literal["detection", "sensors", "status"]
 MQTT_PUB_DATA = tuple[MQTT_TOPIC, PayloadType]
 
 

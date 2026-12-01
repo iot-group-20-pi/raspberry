@@ -60,6 +60,41 @@ sudo apt install python3-rpi-lgpio
 sudo apt install i2c-tools
 ```
 
+## Pin map
+
+```text
+                         Raspberry Pi 5 — 40-pin header
+                                 (USB ports at the bottom)
+
+  BMP180 VIN ──────── 3.3V  (1) (2)  5V ──────────── Servo VCC (red)
+  ESP32 + BMP180 SDA  GPIO2  (3) (4)  5V
+  ESP32 + BMP180 SCL  GPIO3  (5) (6)  GND ─────────── Servo GND (brown)
+                      GPIO4  (7) (8)  GPIO14
+  BMP180 GND ───────── GND  (9) (10) GPIO15
+                     GPIO17 (11) (12) GPIO18 ──────── Servo signal (orange)
+                     GPIO27 (13) (14) GND
+                     GPIO22 (15) (16) GPIO23
+                       3.3V (17) (18) GPIO24
+                     GPIO10 (19) (20) GND
+                      GPIO9 (21) (22) GPIO25
+                     GPIO11 (23) (24) GPIO8
+                        GND (25) (26) GPIO7
+                      GPIO0 (27) (28) GPIO1
+                      GPIO5 (29) (30) GND
+                      GPIO6 (31) (32) GPIO12
+  Buzzer (+) ──────  GPIO13 (33) (34) GND ─────────── Buzzer (−)
+                     GPIO19 (35) (36) GPIO16
+                     GPIO26 (37) (38) GPIO20
+                        GND (39) (40) GPIO21
+
+  Camera ── CSI ribbon connector
+
+  Servo  (SG90 360°)  : 5V power, 3.3V signal from GPIO18 is fine
+  Buzzer (passive)    : 3.3V straight from GPIO13 (PWM 400 Hz)
+
+  I2C bus 1:  ESP32 = 0x08,  BMP180 = 0x77   (check with: i2cdetect -y 1)
+```
+
 ## MQTT Setup
 
 See [MQTT seup](https://github.com/iot-group-20-pi/docs/tree/main/mqtt)
