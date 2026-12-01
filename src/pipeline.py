@@ -1,17 +1,84 @@
 from __future__ import annotations
 
 import json
+import time
+from collections import Counter
 from datetime import UTC, datetime
 from multiprocessing import Queue
-from multiprocessing.sharedctypes import Synchronized
+from multiprocessing.sharedctypes import Synchronized, SynchronizedArray
+from queue import Full
 
+import cv2
 import torch
 from numpy.typing import NDArray
 from ultralytics.engine.results import Results
 
 from file import FILE_DATA
 from mqtt_publish import MQTT_PUB_DATA
+from notify import NOTIFY_DATA
+from roi import ROI, box_in_roi, draw_roi, read_shared
 from utils.config import env
+
+# Minimum seconds between two Gemini notifications
+NOTIFY_COOLDOWN_SEC = 15
+DASHBOARD_IMAGE_WIDTH = 640
+
+_last_notify = 0.0
+
+
+def plot_with_roi(result: Results, roi: ROI) -> NDArray:
+    """YOLO boxes + the ROI rectangle"""
+    return draw_roi(result.plot(), roi)
+
+
+def _encode_jpeg(img: NDArray, quality: int) -> bytes | None:
+    success, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if success else None
+
+
+def _request_notification(
+    result: Results,
+    roi: ROI,
+    objects_in_roi: list[str],
+    notify_q: Queue[NOTIFY_DATA],
+    current_time: datetime,
+):
+    """Send a frame to the Gemini notifier (at most once per NOTIFY_COOLDOWN_SEC)."""
+    global _last_notify
+
+    now = time.monotonic()
+    if now - _last_notify < NOTIFY_COOLDOWN_SEC:
+        return
+
+    # Gemini gets the clean frame with only the ROI drawn on it
+    gemini_jpeg = _encode_jpeg(draw_roi(result.orig_img.copy(), roi), 85)
+
+    # The dashboard gets a smaller annotated frame
+    dashboard_img = plot_with_roi(result, roi)
+    h, w = dashboard_img.shape[:2]
+    if w > DASHBOARD_IMAGE_WIDTH:
+        dashboard_img = cv2.resize(
+            dashboard_img, (DASHBOARD_IMAGE_WIDTH, h * DASHBOARD_IMAGE_WIDTH // w)
+        )
+    dashboard_jpeg = _encode_jpeg(dashboard_img, 70)
+
+    if gemini_jpeg is None or dashboard_jpeg is None:
+        return
+
+    try:
+        notify_q.put_nowait(
+            (
+                int(current_time.timestamp() * 1e9),
+                dict(Counter(objects_in_roi)),
+                roi,
+                gemini_jpeg,
+                dashboard_jpeg,
+            )
+        )
+        _last_notify = now
+        print(f"notification requested: {objects_in_roi}")
+    except Full:
+        pass  # still waiting for Gemini on the previous one
 
 
 def result_pipeline(
@@ -20,6 +87,9 @@ def result_pipeline(
     file_q: Queue[FILE_DATA] | None = None,
     object_detected: Synchronized[int] | None = None,
     current_time: datetime | None = None,
+    roi: SynchronizedArray[float] | None = None,
+    gate_closing: Synchronized[int] | None = None,
+    notify_q: Queue[NOTIFY_DATA] | None = None,
 ) -> NDArray | None:
     if current_time is None:
         current_time = datetime.now(tz=UTC)
@@ -30,13 +100,30 @@ def result_pipeline(
             "The model result type mismatch, predict parameters may be wrong"
         )
 
-    # TODO: Create a detection criteria
+    roi_box = read_shared(roi)
+
+    # Objects inside the ROI (the barricade area)
+    objects_in_roi = [
+        result.names[int(cls)]
+        for cls, box in zip(result.boxes.cls.tolist(), result.boxes.xyxyn.tolist())
+        if box_in_roi(box, roi_box)
+    ]
+
     # object_detected = 1 means something is in the way of the barricade
-    is_detected = len(result.boxes.cls) > 0
-
     if object_detected is not None:
-        object_detected.value = 1 if is_detected else 0
+        object_detected.value = 1 if objects_in_roi else 0
 
+    # Something in the barricade area while the gate is closing -> notify dashboard
+    if (
+        objects_in_roi
+        and notify_q is not None
+        and gate_closing is not None
+        and gate_closing.value == 1
+    ):
+        _request_notification(result, roi_box, objects_in_roi, notify_q, current_time)
+
+    # TODO: Create a detection criteria
+    is_detected = len(result.boxes.cls) > 0
     if not is_detected:
         return
 
@@ -53,7 +140,7 @@ def result_pipeline(
 
         mqtt_q.put(("detection", json.dumps(payload)))
 
-    annotated_frame = result.plot()
+    annotated_frame = plot_with_roi(result, roi_box)
     # ------ Save result files
     if file_q is not None:
         file_q.put(

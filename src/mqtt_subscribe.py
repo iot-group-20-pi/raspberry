@@ -9,7 +9,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from mqtt_client import MQTTClient
 
-MQTT_SUB_TOPIC = Literal["command", "train"]
+MQTT_SUB_TOPIC = Literal["command", "train", "roi"]
 MQTT_SUB_DATA = tuple[MQTT_SUB_TOPIC, PayloadType]
 
 
@@ -62,12 +62,12 @@ def subscriber_thread(out_q: Queue[MQTT_SUB_DATA], verbose=False):
         print("on_connect", reason_code)
 
         if not reason_code.is_failure:
-            client.subscribe([("command", 2), ("train", 2)])
+            client.subscribe([("command", 2), ("train", 2), ("roi", 2)])
 
     def on_message(client: Client, userdata, message: MQTTMessage):
         if verbose:
             print("mqtt_sub", f"{message.topic}, {message.payload}")
-        if message.topic in ["command", "train"]:
+        if message.topic in ["command", "train", "roi"]:
             out_q.put((message.topic, message.payload))
 
     mqttc = MQTTClient()

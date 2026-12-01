@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from multiprocessing import Process, Queue, Value
-from multiprocessing.sharedctypes import Synchronized
+from multiprocessing.sharedctypes import Synchronized, SynchronizedArray
 from queue import Queue as ThreadQueue
 from threading import Lock, Thread, Timer
 from typing import Literal
@@ -12,6 +12,7 @@ from gpiozero import PWMOutputDevice
 
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
+from roi import create_shared_roi, parse_roi, read_shared, roi_to_dict, save_roi, write_shared
 from servo import close_device as close_servo
 from servo import move_gate
 from utils.config import env
@@ -32,6 +33,14 @@ train_timer: Timer | None = None
 _gate_q: ThreadQueue[bool | None] = ThreadQueue()
 _train_lock = Lock()
 _mqtt_out_q: Queue[MQTT_PUB_DATA] | None = None
+# 1 during a train cycle ("train" message -> countdown done), read by the camera
+_gate_closing: Synchronized[int] | None = None
+_roi: SynchronizedArray[float] | None = None
+
+
+def _set_gate_closing(closing: bool):
+    if _gate_closing is not None:
+        _gate_closing.value = 1 if closing else 0
 
 
 # ------ Buzzer
@@ -108,6 +117,7 @@ def cancel_train_countdown():
     if train_timer is not None:
         train_timer.cancel()
         train_timer = None
+    _set_gate_closing(False)
 
 
 def handle_command(
@@ -154,6 +164,7 @@ def _train_countdown_done():
 
     with _train_lock:
         train_timer = None
+        _set_gate_closing(False)
         print("train countdown finished, opening gate")
         keep_observing = False
         set_is_gate_open(True)
@@ -186,7 +197,22 @@ def handle_train(object_detected: Synchronized[int] | None):
         train_timer = Timer(TRAIN_GATE_SECONDS, _train_countdown_done)
         train_timer.daemon = True
         train_timer.start()
+        _set_gate_closing(True)
         print(f"train: gate opens again in {TRAIN_GATE_SECONDS}s")
+
+
+# ------ ROI
+
+
+def handle_roi(data: dict):
+    """Dashboard changed the region of interest: {'x1':..,'y1':..,'x2':..,'y2':..}"""
+    roi = parse_roi(data)
+    if roi is None or _roi is None:
+        print("invalid roi:", data)
+        return
+    write_shared(_roi, roi)
+    save_roi(roi)
+    print("roi set to", roi_to_dict(roi))
 
 
 # ------ Status
@@ -206,6 +232,8 @@ def send_status(mqtt_out_q: Queue[MQTT_PUB_DATA] | None = None):
                     "timestamp": time.time_ns(),
                     "buzzer_on": buzzer_on,
                     "gate_open": gate_open,
+                    "gate_closing": bool(_gate_closing and _gate_closing.value),
+                    "roi": roi_to_dict(read_shared(_roi)),
                 }
             ),
         )
@@ -231,9 +259,13 @@ def command_process(
     mqtt_in_q: Queue[MQTT_SUB_DATA],
     object_detected: Synchronized[int] | None,
     mqtt_out_q: Queue[MQTT_PUB_DATA] | None,
+    gate_closing: Synchronized[int] | None = None,
+    roi: SynchronizedArray[float] | None = None,
 ):
-    global _mqtt_out_q, buzzer_on, keep_observing
+    global _mqtt_out_q, _gate_closing, _roi, buzzer_on, keep_observing
     _mqtt_out_q = mqtt_out_q
+    _gate_closing = gate_closing
+    _roi = roi
 
     try:
         _ensure_servo_worker()
@@ -262,6 +294,11 @@ def command_process(
                 # any "train" message starts the close -> countdown -> open cycle
                 if _is_fresh(data, 60):
                     handle_train(object_detected)
+                send_status()
+
+            elif topic == "roi":
+                # no freshness check: a retained roi message should still apply
+                handle_roi(data)
                 send_status()
 
     except KeyboardInterrupt:
@@ -304,15 +341,27 @@ if __name__ == "__main__":
         mqtt_sub_process.start()
 
     object_detected: Synchronized[int] = Value("i", 0)
+    gate_closing: Synchronized[int] = Value("i", 0)
+    shared_roi = create_shared_roi()
 
     command_p = Process(
-        target=command_process, args=(mqtt_sub_q, object_detected, mqtt_pub_q)
+        target=command_process,
+        args=(mqtt_sub_q, object_detected, mqtt_pub_q, gate_closing, shared_roi),
     )
     command_p.start()
 
     if not mqtt:
         while True:
-            command = input(f"Enter {'|'.join(COMMANDS)}|train|obj_yes|obj_no: ")
+            command = input(
+                f"Enter {'|'.join(COMMANDS)}|train|obj_yes|obj_no|roi x1 y1 x2 y2: "
+            )
+            if command.startswith("roi "):
+                values = command.split()[1:]
+                if len(values) == 4:
+                    mqtt_sub_q.put(
+                        ("roi", json.dumps(dict(zip(("x1", "y1", "x2", "y2"), values))))
+                    )
+                continue
             if command in COMMANDS:
                 mqtt_sub_q.put(
                     (

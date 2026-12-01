@@ -12,7 +12,7 @@ from mqtt_client import MQTTClient
 
 # "train" is not published by the Pi: it subscribes to it (publishing it would
 # re-trigger its own barricade)
-MQTT_TOPIC = Literal["detection", "sensors", "status"]
+MQTT_TOPIC = Literal["detection", "sensors", "status", "notification"]
 MQTT_PUB_DATA = tuple[MQTT_TOPIC, PayloadType]
 
 

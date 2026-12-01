@@ -23,4 +23,5 @@ env = {
     "DEVICE_NAME": os.getenv("DEVICE_NAME", default="raspberry"),
     "DATA_FOLDER": os.getenv("DATA_FOLDER", default="data"),
     "BUCKET_NAME": os.getenv("BUCKET_NAME"),
+    "GEMINI_API_KEY": os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"),
 }

@@ -10,15 +10,16 @@ from command import command_process
 from file import FILE_DATA, file_thread
 from mqtt_publish import MQTT_PUB_DATA, publisher_thread
 from mqtt_subscribe import MQTT_SUB_DATA, subscriber_thread
+from notify import NOTIFY_DATA, notify_process
+from roi import create_shared_roi
 
 
 def app_thread(
     model_path: str,
     frame: Literal["camera", "pi-camera", "video"] = "video",
-    mqtt_q: Queue[MQTT_PUB_DATA] | None = None,
-    file_q: Queue[FILE_DATA] | None = None,
-    object_detected: Synchronized[int] | None = None,
+    **pipeline_kwargs,
 ):
+    """pipeline_kwargs: mqtt_q, file_q, object_detected, roi, gate_closing, notify_q"""
     app = Flask(__name__)
 
     @app.route("/")
@@ -32,21 +33,17 @@ def app_thread(
         if frame == "camera":
             from app_frame import generate_frame_from_camera
 
-            generator = generate_frame_from_camera(
-                model, mqtt_q, file_q, object_detected
-            )
+            generator = generate_frame_from_camera(model, **pipeline_kwargs)
         elif frame == "pi-camera":
             from app_frame import generate_frame_from_pi_camera
 
             generator = generate_frame_from_pi_camera(
-                model, app.config["picam2"], mqtt_q, file_q, object_detected
+                model, app.config["picam2"], **pipeline_kwargs
             )
         else:
             from app_frame import generate_frame_from_video
 
-            generator = generate_frame_from_video(
-                model, mqtt_q, file_q, object_detected
-            )
+            generator = generate_frame_from_video(model, **pipeline_kwargs)
 
         return Response(generator, mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -77,6 +74,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--i2c", default=False, action=argparse.BooleanOptionalAction)
     parser.add_argument(
+        "--notify", default=False, action=argparse.BooleanOptionalAction
+    )
+    parser.add_argument(
         "--verbose", default=False, action=argparse.BooleanOptionalAction
     )
 
@@ -89,6 +89,7 @@ if __name__ == "__main__":
     upload = bool(args.upload)
     command = bool(args.command)
     i2c = bool(args.i2c)
+    notify = bool(args.notify)
     verbose = bool(args.verbose)
 
     from utils.model import get_model
@@ -96,7 +97,10 @@ if __name__ == "__main__":
     mqtt_pub_q: Queue[MQTT_PUB_DATA] | None = None
     mqtt_sub_q: Queue[MQTT_SUB_DATA] | None = None
     file_q: Queue[FILE_DATA] | None = None
-    object_detected: Synchronized[int] = Value("d", 0)
+    notify_q: Queue[NOTIFY_DATA] | None = None
+    object_detected: Synchronized[int] = Value("i", 0)
+    gate_closing: Synchronized[int] = Value("i", 0)
+    roi = create_shared_roi()
 
     if mqtt:
         mqtt_pub_q = Queue()
@@ -109,9 +113,15 @@ if __name__ == "__main__":
 
     if mqtt and command:
         command_p = Process(
-            target=command_process, args=(mqtt_sub_q, object_detected, mqtt_pub_q)
+            target=command_process,
+            args=(mqtt_sub_q, object_detected, mqtt_pub_q, gate_closing, roi),
         )
         command_p.start()
+
+    if mqtt and notify:
+        notify_q = Queue(maxsize=1)  # one Gemini request at a time
+        notify_p = Process(target=notify_process, args=(notify_q, mqtt_pub_q))
+        notify_p.start()
 
     if file:
         file_q = Queue()
@@ -124,4 +134,13 @@ if __name__ == "__main__":
         i2c_p = Process(target=i2c_process, args=(mqtt_pub_q, True))
         i2c_p.start()
 
-    app_thread(model_path, frame, mqtt_pub_q, file_q, object_detected)
+    app_thread(
+        model_path,
+        frame,
+        mqtt_q=mqtt_pub_q,
+        file_q=file_q,
+        object_detected=object_detected,
+        roi=roi,
+        gate_closing=gate_closing,
+        notify_q=notify_q,
+    )

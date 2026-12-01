@@ -103,6 +103,36 @@ sudo apt install i2c-tools
 
 See [MQTT seup](https://github.com/iot-group-20-pi/docs/tree/main/mqtt)
 
+### MQTT topics
+
+Timestamps are nanoseconds since epoch (`time.time_ns()`).
+
+| Topic          | Direction | Payload                                                                                       |
+| -------------- | --------- | --------------------------------------------------------------------------------------------- |
+| `train`        | → Pi      | Any message (optional `{"timestamp": ...}`, ignored if older than 60 s)                        |
+| `command`      | → Pi      | `{"command": "buzzer_on" \| "buzzer_off" \| "gate_open" \| "gate_close", "timestamp": ...}`     |
+| `roi`          | → Pi      | `{"x1": 0.25, "y1": 0.4, "x2": 0.75, "y2": 1.0}` (fractions of the frame, retained is fine)     |
+| `status`       | Pi →      | `{"device", "timestamp", "buzzer_on", "gate_open", "gate_closing", "roi"}` every 15 s + on change |
+| `sensors`      | Pi →      | `{"device", "timestamp", "temp_dht11", "temp_bmp180", "humidity", "pressure", "light", "led_on"}` |
+| `detection`    | Pi →      | `{"device", "timestamp", "object": {"person": 2, ...}}`                                        |
+| `notification` | Pi →      | `{"device", "timestamp", "type", "objects", "description", "gemini_ok", "roi", "image", "image_type"}` |
+
+- `train`: buzzer on, gate closes (waits while an object is inside the ROI), opens again after 10 s.
+  Another `train` during the countdown restarts it. A manual `gate_open` / `gate_close` cancels it.
+- `notification`: sent when an object is inside the ROI during the train cycle (at most every 15 s).
+  `description` is written by Gemini, `image` is a base64 JPEG (640 px wide) with the ROI and boxes drawn.
+- `pressure` is in hPa (from the BMP180 on the Pi).
+
+## Gemini Setup
+
+Create an API key at <https://aistudio.google.com/apikey> and put it in `.env`
+
+```env
+GEMINI_API_KEY=""
+```
+
+Test it on a picture: `uv run src/notify.py some_photo.jpg`
+
 ## AWS S3 Setup
 
 1. Create S3 bucket

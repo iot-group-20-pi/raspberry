@@ -38,13 +38,42 @@ Input Modes
 # --mqtt --no-mqtt     - send mqtt data when object is detected
 # --file --no-file     - save file to device storage when object is detected
 # --upload --no-upload - upload file to s3 when object is detected (requires file to be enabled)
+# --command            - control buzzer / servo from mqtt (requires mqtt)
+# --i2c                - read ESP32 + BMP180 sensors
+# --notify             - Gemini notification when an object is in the ROI during a train (requires mqtt)
 
 uv run src/app.py model/yolo26n_ncnn_model pi-camera
 ```
 
-### [main.py](./src/main.py) (code unfinished)
+### [main.py](./src/main.py)
 
-Run without extra web application for increased performance
+Run without extra web application for increased performance.
+Same flags as `app.py`, but all are enabled by default (`--no-<flag>` to disable).
+
+```sh
+uv run src/main.py model/yolo26n_ncnn_model
+```
+
+### Hardware test tools
+
+```sh
+# Barricade logic without mqtt: type train, gate_open, obj_yes, roi 0.2 0.3 0.8 1.0 ...
+uv run src/command.py
+
+# Servo calibration (SG90 360°), then edit the constants at the top of src/servo.py
+uv run src/servo.py pulse 1500 3   # find the stop pulse (no creeping)
+uv run src/servo.py close
+uv run src/servo.py open
+
+# BMP180 on I2C bus 1 (0x77)
+uv run src/bmp180.py
+
+# ESP32 messages on I2C bus 1 (0x08)
+uv run src/i2c.py
+
+# Gemini description of a picture
+uv run src/notify.py some_photo.jpg
+```
 
 ### [mqtt_publish.py](./src/mqtt_publish.py) (main function unfinished)
 
