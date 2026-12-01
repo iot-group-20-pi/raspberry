@@ -1,4 +1,5 @@
-"""Read messages from the ESP32 (I2C slave 0x08) on a Raspberry Pi."""
+"""Read sensor messages from the ESP32 (I2C slave 0x08) and the BMP180 (0x77)
+on a Raspberry Pi, and publish them together to the "sensors" mqtt topic."""
 
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ from utils.config import env
 ADDR = 0x08  # ESP32 I2C address
 MSG_SIZE = 96  # must match MSG_SIZE in ESP32
 POLL_SEC = 0.2  # read every 200 ms
-BMP180_ENABLED = True  # Pi-side BMP180 on the same bus (address 0x77)
 
 bus = SMBus(1)
 
@@ -46,47 +46,33 @@ def fmt(value, unit):
     return "ERROR" if math.isnan(value) else f"{value}{unit}"
 
 
-def init_bmp180() -> BMP180 | None:
-    if not BMP180_ENABLED:
-        return None
-    try:
-        sensor = BMP180(bus)
-        print("BMP180 found on the Pi")
-        return sensor
-    except OSError as e:
-        print("BMP180 not available, using ESP values if any:", e)
-        return None
+_bmp180: BMP180 | None = None
 
 
-def read_bmp180(sensor: BMP180 | None) -> dict[str, float]:
-    if sensor is None:
-        return {}
+def read_bmp180() -> dict[str, float]:
+    """Read the Pi's BMP180 -> {'BTEMP': °C, 'PRES': hPa} (nan if it fails).
+    If the sensor was not found yet (e.g. loose wire), try to find it again."""
+    global _bmp180
     try:
-        temp, pressure = sensor.read()
+        if _bmp180 is None:
+            _bmp180 = BMP180(bus)
+            print("BMP180 found")
+        temp, pressure = _bmp180.read()
         return {"BTEMP": temp, "PRES": pressure}
     except OSError as e:
         print("BMP180 read failed:", e)
+        _bmp180 = None
         return {"BTEMP": math.nan, "PRES": math.nan}
 
 
-def handle_message(
-    text: str,
-    out_q: Queue[MQTT_PUB_DATA] | None = None,
-    verbose=False,
-    bmp180: BMP180 | None = None,
-):
+def handle_message(text: str, out_q: Queue[MQTT_PUB_DATA] | None = None, verbose=False):
     timestamp = time.time_ns()
 
-    # Train detection from the ESP is no longer used ("train" now comes from
-    # mqtt and the gate re-opens on a timer), so TRAIN_* messages are ignored.
-    if text.startswith("TRAIN_"):
-        if verbose:
-            print("Ignoring ESP train message:", text)
-
-    elif text.startswith("TEMP:"):
+    # ESP sends 'TEMP:26.0,HUM:58.0,LIGHT:312.5,LED:0'
+    # BTEMP and PRES come from the Pi's own BMP180
+    if text.startswith("TEMP:"):
         data = parse_sensors(text)
-        # Pi-side BMP180 values replace whatever the ESP sent for them
-        data.update(read_bmp180(bmp180))
+        data.update(read_bmp180())
         payload = {
             "device": env["DEVICE_NAME"],
             "temp_dht11": data.get("TEMP", math.nan),
@@ -116,12 +102,11 @@ def handle_message(
 
 
 def i2c_process(out_q: Queue[MQTT_PUB_DATA] | None = None, verbose=False) -> NoReturn:
-    bmp180 = init_bmp180()
     while True:
         try:
             text = read_esp()
             if text and text != "NONE":
-                handle_message(text, out_q, verbose, bmp180)
+                handle_message(text, out_q, verbose)
         except OSError as e:
             print("I2C read failed:", e)  # check wiring / ESP32 power
             time.sleep(5)

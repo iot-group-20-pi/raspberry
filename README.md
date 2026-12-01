@@ -66,11 +66,11 @@ sudo apt install i2c-tools
                          Raspberry Pi 5 — 40-pin header
                                  (USB ports at the bottom)
 
-  BMP180 VIN ──────── 3.3V  (1) (2)  5V ──────────── Servo VCC (red)
+                      3.3V  (1) (2)  5V ──────────── Servo VCC (red)
   ESP32 + BMP180 SDA  GPIO2  (3) (4)  5V
   ESP32 + BMP180 SCL  GPIO3  (5) (6)  GND ─────────── Servo GND (brown)
                       GPIO4  (7) (8)  GPIO14
-  BMP180 GND ───────── GND  (9) (10) GPIO15
+  ESP32 GND ────────── GND  (9) (10) GPIO15
                      GPIO17 (11) (12) GPIO18 ──────── Servo signal (orange)
                      GPIO27 (13) (14) GND
                      GPIO22 (15) (16) GPIO23
@@ -88,6 +88,10 @@ sudo apt install i2c-tools
                         GND (39) (40) GPIO21
 
   Camera ── CSI ribbon connector
+
+  BMP180 power from the ESP32:
+    ESP32 3.3V ── BMP180 VIN
+    ESP32 GND  ── BMP180 GND   (ESP32 GND is also tied to Pi pin 9)
 
   Servo  (SG90 360°)  : 5V power, 3.3V signal from GPIO18 is fine
   Buzzer (passive)    : 3.3V straight from GPIO13 (PWM 400 Hz)
