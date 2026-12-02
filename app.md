@@ -61,7 +61,7 @@ uv run src/main.py model/yolo26n_ncnn_model
 uv run src/command.py
 
 # Servo calibration (SG90 360°), then edit the constants at the top of src/servo.py
-uv run src/servo.py pulse 1500 3   # find the stop pulse (no creeping)
+uv run src/servo.py sweep          # find STOP_US (where it does not turn)
 uv run src/servo.py close
 uv run src/servo.py open
 

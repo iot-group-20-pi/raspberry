@@ -3,20 +3,17 @@
 A 360° SG90 has no position feedback, so the pulse width does NOT set an
 angle. It sets speed and direction:
 
-    ~1500 us  -> stop (neutral; varies a little per servo, calibrate it)
-    > neutral -> anticlockwise, faster the further from neutral
-    < neutral -> clockwise, faster the further from neutral
+    STOP_US   -> stop (about 1500 us, but different for every servo)
+    > STOP_US -> anticlockwise, faster the further from STOP_US
+    < STOP_US -> clockwise, faster the further from STOP_US
 
-How far the gate turns = speed x run time. Each direction gets its own pulse
-width and run time, because the two directions are rarely symmetric (neutral
-offset and the weight of the gate arm).
+How far the gate turns = speed x run time.
+To stop, the signal is switched off (no pulses), which needs no calibration.
 
 Calibrate on the Pi:
-    uv run src/servo.py pulse 1500 3     # hold a pulse; find the value where it does not creep
-    uv run src/servo.py pulse 1300 0.3   # try a clockwise speed/time
-    uv run src/servo.py close            # run the configured close move
-    uv run src/servo.py open             # run the configured open move
-then put the values in the constants below.
+    1. uv run src/servo.py sweep          # watch when it stops turning -> STOP_US
+    2. uv run src/servo.py close          # adjust CLOSE_SEC until it turns the right angle
+    3. uv run src/servo.py open           # adjust OPEN_SEC until it turns the right angle
 """
 
 from __future__ import annotations
@@ -29,14 +26,16 @@ from gpiozero import PWMOutputDevice
 SERVO_PIN = 18  # GPIO18 (pin 12)
 FRAME_US = 20_000  # 50 Hz servo frame
 
-# Pulse widths (microseconds): set speed and direction
-STOP_US = 1500  # neutral, the servo should not creep at this value
-OPEN_US = 1700  # anticlockwise
-CLOSE_US = 1300  # clockwise
+# Pulse width (microseconds) where this servo does not turn. Find it with `sweep`.
+STOP_US = 1500
+
+# Speed = distance from STOP_US (microseconds). Same value = same speed both ways.
+OPEN_SPEED_US = 200  # anticlockwise: STOP_US + OPEN_SPEED_US
+CLOSE_SPEED_US = 200  # clockwise:     STOP_US - CLOSE_SPEED_US
 
 # Run times (seconds): set how far the gate turns
 OPEN_SEC = 0.3
-CLOSE_SEC = 0.3
+CLOSE_SEC = 0.22  # shorter than open: clockwise turns faster on this servo
 
 _lock = Lock()
 _device: PWMOutputDevice | None = None
@@ -57,22 +56,22 @@ def _set_pulse(pulse_us: float | None):
 
 
 def run(pulse_us: float, seconds: float):
-    """Drive the servo at `pulse_us` for `seconds`, then brake and go idle."""
+    """Drive the servo at `pulse_us` for `seconds`, then switch the signal off.
+
+    No "brake" pulse: if STOP_US is not exactly this servo's stop point, a brake
+    pulse makes it turn (that made "open" spin back clockwise).
+    """
     with _lock:
         _set_pulse(pulse_us)
         time.sleep(seconds)
-        # Brake with the neutral pulse briefly, then stop the signal so a
-        # slightly-off neutral value does not make the gate creep.
-        _set_pulse(STOP_US)
-        time.sleep(0.1)
         _set_pulse(None)
 
 
 def move_gate(open: bool):
     if open:
-        run(OPEN_US, OPEN_SEC)
+        run(STOP_US + OPEN_SPEED_US, OPEN_SEC)
     else:
-        run(CLOSE_US, CLOSE_SEC)
+        run(STOP_US - CLOSE_SPEED_US, CLOSE_SEC)
 
 
 def close_device():
@@ -80,6 +79,18 @@ def close_device():
     if _device is not None:
         _device.close()
         _device = None
+
+
+def sweep(start_us: int, end_us: int, step_us: int, hold_sec: float):
+    """Step through pulse widths so you can see where the servo stops turning."""
+    print("Watch the servo. Note the range where it does NOT turn;")
+    print("STOP_US = the middle of that range.  (Ctrl+C to stop)")
+    with _lock:
+        for us in range(start_us, end_us + 1, step_us):
+            print(f"  {us} us", flush=True)
+            _set_pulse(us)
+            time.sleep(hold_sec)
+        _set_pulse(None)
 
 
 if __name__ == "__main__":
@@ -92,18 +103,29 @@ if __name__ == "__main__":
     p = sub.add_parser("pulse", help="send one pulse width for some seconds")
     p.add_argument("us", type=float, help="pulse width in microseconds (e.g. 1500)")
     p.add_argument("seconds", type=float, help="how long to send it")
+    s = sub.add_parser("sweep", help="step pulse widths to find STOP_US")
+    s.add_argument("--start", type=int, default=1400)
+    s.add_argument("--end", type=int, default=1650)
+    s.add_argument("--step", type=int, default=10)
+    s.add_argument("--hold", type=float, default=1.0, help="seconds per step")
     args = parser.parse_args()
 
     print(
-        f"servo: stop={STOP_US}us open={OPEN_US}us/{OPEN_SEC}s "
-        f"close={CLOSE_US}us/{CLOSE_SEC}s"
+        f"servo: stop={STOP_US}us "
+        f"open={STOP_US + OPEN_SPEED_US}us/{OPEN_SEC}s "
+        f"close={STOP_US - CLOSE_SPEED_US}us/{CLOSE_SEC}s"
     )
     try:
         if args.action == "open":
             move_gate(True)
         elif args.action == "close":
             move_gate(False)
+        elif args.action == "sweep":
+            sweep(args.start, args.end, args.step, args.hold)
         else:
             run(args.us, args.seconds)
+    except KeyboardInterrupt:
+        pass
     finally:
+        _set_pulse(None)
         close_device()
