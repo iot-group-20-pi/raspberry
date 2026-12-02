@@ -34,7 +34,7 @@ from utils.config import env
 # (timestamp ns, {object name: count}, roi, jpeg for gemini, jpeg for the dashboard)
 NOTIFY_DATA = tuple[int, dict[str, int], ROI, bytes, bytes]
 
-GEMINI_MODEL = "gemini-flash-latest"
+GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_TIMEOUT_MS = 20_000
 
 PROMPT = """\
