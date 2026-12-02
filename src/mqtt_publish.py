@@ -37,7 +37,14 @@ def publisher_thread(in_q: Queue[MQTT_PUB_DATA], verbose=False):
                 topic, message = in_q.get()
                 if verbose:
                     print(f"mqtt_pub ({topic}): {message}")
-                mqttc.publish(topic, message)
+                info = mqttc.publish(topic, message)
+                if topic == "notification":
+                    # rc 0 = handed to the client, otherwise e.g. not connected
+                    print(
+                        f"[notify] mqtt publish 'notification': rc={info.rc} "
+                        f"connected={mqttc.is_connected()}",
+                        flush=True,
+                    )
 
             mqttc.loop_stop()
         except Exception as e:

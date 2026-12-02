@@ -24,6 +24,24 @@ NOTIFY_COOLDOWN_SEC = 15
 DASHBOARD_IMAGE_WIDTH = 640
 
 _last_notify = 0.0
+_last_state: tuple | None = None
+
+
+def _log(*args):
+    print("[notify]", *args, flush=True)
+
+
+def _log_state_change(objects_in_roi: list[str], closing: bool | None, enabled: bool):
+    """Log only when something changes, not every frame."""
+    global _last_state
+    state = (tuple(sorted(set(objects_in_roi))), closing, enabled)
+    if state == _last_state:
+        return
+    _last_state = state
+    _log(
+        f"camera: objects in ROI={list(state[0]) or 'none'}, "
+        f"gate_closing={closing}, notify enabled={enabled}"
+    )
 
 
 def plot_with_roi(result: Results, roi: ROI) -> NDArray:
@@ -48,7 +66,7 @@ def _request_notification(
 
     now = time.monotonic()
     if now - _last_notify < NOTIFY_COOLDOWN_SEC:
-        return
+        return  # sent one recently
 
     # Gemini gets the clean frame with only the ROI drawn on it
     gemini_jpeg = _encode_jpeg(draw_roi(result.orig_img.copy(), roi), 85)
@@ -63,6 +81,7 @@ def _request_notification(
     dashboard_jpeg = _encode_jpeg(dashboard_img, 70)
 
     if gemini_jpeg is None or dashboard_jpeg is None:
+        _log("could not encode the frame as JPEG, skipped")
         return
 
     try:
@@ -76,9 +95,10 @@ def _request_notification(
             )
         )
         _last_notify = now
-        print(f"notification requested: {objects_in_roi}")
+        _log(f"camera: frame sent to notifier, objects in ROI: {objects_in_roi}")
     except Full:
-        pass  # still waiting for Gemini on the previous one
+        _log("camera: notifier still busy with the previous frame, skipped")
+        _last_notify = now  # wait a cooldown instead of retrying every frame
 
 
 def result_pipeline(
@@ -112,6 +132,12 @@ def result_pipeline(
     # object_detected = 1 means something is in the way of the barricade
     if object_detected is not None:
         object_detected.value = 1 if objects_in_roi else 0
+
+    _log_state_change(
+        objects_in_roi,
+        None if gate_closing is None else gate_closing.value == 1,
+        notify_q is not None,
+    )
 
     # Something in the barricade area while the gate is closing -> notify dashboard
     if (
