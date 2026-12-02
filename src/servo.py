@@ -67,11 +67,12 @@ def run(pulse_us: float, seconds: float):
         _set_pulse(None)
 
 
-def move_gate(open: bool):
+def move_gate(open: bool, seconds: float | None = None, speed_us: int | None = None):
+    """seconds / speed_us override the constants (used for trying values)."""
     if open:
-        run(STOP_US + OPEN_SPEED_US, OPEN_SEC)
+        run(STOP_US + (speed_us or OPEN_SPEED_US), seconds or OPEN_SEC)
     else:
-        run(STOP_US - CLOSE_SPEED_US, CLOSE_SEC)
+        run(STOP_US - (speed_us or CLOSE_SPEED_US), seconds or CLOSE_SEC)
 
 
 def close_device():
@@ -98,8 +99,10 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Servo calibration helper")
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("open", help="run the configured open move")
-    sub.add_parser("close", help="run the configured close move")
+    for name in ("open", "close"):
+        m = sub.add_parser(name, help=f"run the {name} move")
+        m.add_argument("--sec", type=float, help=f"try a run time instead of {name.upper()}_SEC")
+        m.add_argument("--speed", type=int, help=f"try a speed instead of {name.upper()}_SPEED_US")
     p = sub.add_parser("pulse", help="send one pulse width for some seconds")
     p.add_argument("us", type=float, help="pulse width in microseconds (e.g. 1500)")
     p.add_argument("seconds", type=float, help="how long to send it")
@@ -116,10 +119,13 @@ if __name__ == "__main__":
         f"close={STOP_US - CLOSE_SPEED_US}us/{CLOSE_SEC}s"
     )
     try:
-        if args.action == "open":
-            move_gate(True)
-        elif args.action == "close":
-            move_gate(False)
+        if args.action in ("open", "close"):
+            is_open = args.action == "open"
+            seconds = args.sec or (OPEN_SEC if is_open else CLOSE_SEC)
+            speed = args.speed or (OPEN_SPEED_US if is_open else CLOSE_SPEED_US)
+            pulse = STOP_US + speed if is_open else STOP_US - speed
+            print(f"{args.action}: {pulse}us for {seconds}s")
+            move_gate(is_open, args.sec, args.speed)
         elif args.action == "sweep":
             sweep(args.start, args.end, args.step, args.hold)
         else:
